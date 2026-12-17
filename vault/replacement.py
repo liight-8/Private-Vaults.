@@ -101,13 +101,51 @@ async def start_replacement(bot, post_id: int, operation_type: str) -> str:
 
         mapping = await db.get_mapping(latest["mapping_id"])
         link = mapping.get("current_active_invite_link") if mapping else None
+        if not link and mapping and not mapping.get("paused"):
+            # Recover a missing active link instead of leaving this post due
+            # forever (which made the scheduler retry and notify repeatedly).
+            try:
+                created = await bot.create_chat_invite_link(
+                    chat_id=mapping["source_chat_id"],
+                    name="Private Vault active",
+                    creates_join_request=False,
+                )
+                await db.execute(
+                    """
+                    UPDATE pv_link_mappings
+                    SET current_active_invite_link = $2, updated_at = NOW()
+                    WHERE id = $1 AND current_active_invite_link IS NULL
+                    """,
+                    latest["mapping_id"], created.invite_link,
+                )
+                refreshed = await db.get_mapping(latest["mapping_id"])
+                link = refreshed.get("current_active_invite_link") if refreshed else None
+            except Exception as exc:
+                log.warning(
+                    "Could not recover invite link for mapping %s: %s",
+                    latest["mapping_id"], type(exc).__name__,
+                )
         if not link:
+            # Do not leave next_refresh_at in the past: scheduler ticks every
+            # few seconds, so a permanently broken mapping otherwise retries
+            # continuously. Paused mappings are intentionally not repaired.
             await db.mark_replacement(owner, "failed", last_error_code="NO_ACTIVE_LINK")
+            await db.execute(
+                """
+                UPDATE pv_link_posts
+                SET next_refresh_at = NOW() + INTERVAL '15 minutes',
+                    updated_at = NOW()
+                WHERE id = $1 AND status IN ('active','legacy')
+                """,
+                post_id,
+            )
             await notify_owner(
                 bot,
-                "<b>Replacement failed</b>\n\nNo active invite link for mapping "
-                f"{latest['mapping_id']}. The existing copy was kept.",
-                fingerprint=f"replace|nolink|{post_id}",
+                "<b>Replacement paused</b>\n\n"
+                f"Mapping {latest['mapping_id']} has no active invite link. "
+                "The existing copy was kept. The bot will retry in 15 minutes; "
+                "check that it can create invite links in the Source channel.",
+                fingerprint=f"replace|nolink|{latest['mapping_id']}",
             )
             return "failed"
 
