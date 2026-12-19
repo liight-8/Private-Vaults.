@@ -605,9 +605,12 @@ async def set_post_message(post_id: int, version: int, message_id: int) -> bool:
 async def due_posts(limit: int = 20) -> list[dict]:
     return await fetch(
         """
-        SELECT * FROM pv_link_posts
-        WHERE status IN ('active', 'legacy') AND next_refresh_at <= NOW()
-        ORDER BY next_refresh_at LIMIT $1
+        SELECT p.* FROM pv_link_posts AS p
+        INNER JOIN pv_link_mappings AS m ON m.id = p.mapping_id
+        WHERE p.status IN ('active', 'legacy')
+          AND p.next_refresh_at <= NOW()
+          AND m.paused = FALSE
+        ORDER BY p.next_refresh_at LIMIT $1
         """,
         limit,
     )
