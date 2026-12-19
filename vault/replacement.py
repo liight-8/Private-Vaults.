@@ -12,7 +12,7 @@ import logging
 import uuid
 from aiogram.types import InlineKeyboardMarkup, InlineKeyboardButton, MessageEntity
 
-from config import LOCK_TTL_SECONDS
+from config import LOCK_TTL_SECONDS, OWNER_ID
 import vault.db as db
 from domain import (
     as_utc,
@@ -139,14 +139,23 @@ async def start_replacement(bot, post_id: int, operation_type: str) -> str:
                 """,
                 post_id,
             )
-            await notify_owner(
-                bot,
-                "<b>Replacement paused</b>\n\n"
-                f"Mapping {latest['mapping_id']} has no active invite link. "
-                "The existing copy was kept. The bot will retry in 15 minutes; "
-                "check that it can create invite links in the Source channel.",
-                fingerprint=f"replace|nolink|{latest['mapping_id']}",
-            )
+            # Persistent mapping configuration failure: keep retrying the job,
+            # but never send internal scheduler diagnostics to users or sub-owners.
+            # The primary owner is notified at most once per 24 hours per mapping.
+            fingerprint = f"replace|nolink|{latest['mapping_id']}"
+            if OWNER_ID and await db.should_notify(fingerprint, 24 * 60 * 60):
+                try:
+                    await bot.send_message(
+                        OWNER_ID,
+                        "<b>Replacement paused</b>\\n\\n"
+                        f"Mapping {latest['mapping_id']} has no active invite link. "
+                        "The existing copy was kept. The bot will retry in 15 minutes; "
+                        "check that it can create invite links in the Source channel.",
+                        parse_mode="HTML",
+                    )
+                except Exception as notify_exc:
+                    log.warning("Could not notify primary owner about mapping %s: %s",
+                                latest["mapping_id"], type(notify_exc).__name__)
             return "failed"
 
         label = await db.get_text("join_button_label") or "JOIN CHANNEL"
