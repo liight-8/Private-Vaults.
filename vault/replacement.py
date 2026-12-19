@@ -147,7 +147,7 @@ async def start_replacement(bot, post_id: int, operation_type: str) -> str:
                 try:
                     await bot.send_message(
                         OWNER_ID,
-                        "<b>Replacement paused</b>\\n\\n"
+                        "<b>Replacement paused</b>\n\n"
                         f"Mapping {latest['mapping_id']} has no active invite link. "
                         "The existing copy was kept. The bot will retry in 15 minutes; "
                         "check that it can create invite links in the Source channel.",
