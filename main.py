@@ -17,6 +17,7 @@ from vault import (
     alert,
     broadcast,
     channel_setup,
+    clear_data,
     link_rotate,
     owner,
     request_approval,
@@ -72,6 +73,7 @@ async def error_handler(event: ErrorEvent) -> None:
 # Order matters: owner router handles owner /start first; the Strict Entry
 # user router only accepts non-owner users.
 dp.include_router(owner.router)
+dp.include_router(clear_data.router)
 dp.include_router(channel_setup.router)
 dp.include_router(link_rotate.router)
 dp.include_router(strict_entry.setup_router)
