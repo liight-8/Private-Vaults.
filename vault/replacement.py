@@ -100,10 +100,14 @@ async def start_replacement(bot, post_id: int, operation_type: str) -> str:
             return "superseded"
 
         mapping = await db.get_mapping(latest["mapping_id"])
+        if mapping and mapping.get("paused"):
+            # A paused mapping must not attempt replacements or generate owner alerts.
+            await db.mark_replacement(owner, "superseded", last_error_code="MAPPING_PAUSED")
+            return "skipped"
+
         link = mapping.get("current_active_invite_link") if mapping else None
-        if not link and mapping and not mapping.get("paused"):
-            # Recover a missing active link instead of leaving this post due
-            # forever (which made the scheduler retry and notify repeatedly).
+        recovery_error = None
+        if not link and mapping:
             try:
                 created = await bot.create_chat_invite_link(
                     chat_id=mapping["source_chat_id"],
@@ -121,41 +125,28 @@ async def start_replacement(bot, post_id: int, operation_type: str) -> str:
                 refreshed = await db.get_mapping(latest["mapping_id"])
                 link = refreshed.get("current_active_invite_link") if refreshed else None
             except Exception as exc:
-                log.warning(
-                    "Could not recover invite link for mapping %s: %s",
-                    latest["mapping_id"], type(exc).__name__,
-                )
+                recovery_error = f"{type(exc).__name__}: {str(exc)[:300]}"
         if not link:
-            # Do not leave next_refresh_at in the past: scheduler ticks every
-            # few seconds, so a permanently broken mapping otherwise retries
-            # continuously. Paused mappings are intentionally not repaired.
+            # Keep the current public copy and back off for 24h. Never send
+            # repeated owner messages for this recoverable configuration issue.
             await db.mark_replacement(owner, "failed", last_error_code="NO_ACTIVE_LINK")
             await db.execute(
                 """
                 UPDATE pv_link_posts
-                SET next_refresh_at = NOW() + INTERVAL '15 minutes',
+                SET next_refresh_at = NOW() + INTERVAL '24 hours',
                     updated_at = NOW()
                 WHERE id = $1 AND status IN ('active','legacy')
                 """,
                 post_id,
             )
-            # Persistent mapping configuration failure: keep retrying the job,
-            # but never send internal scheduler diagnostics to users or sub-owners.
-            # The primary owner is notified at most once per 24 hours per mapping.
-            fingerprint = f"replace|nolink|{latest['mapping_id']}"
-            if OWNER_ID and await db.should_notify(fingerprint, 24 * 60 * 60):
-                try:
-                    await bot.send_message(
-                        OWNER_ID,
-                        "<b>Replacement paused</b>\n\n"
-                        f"Mapping {latest['mapping_id']} has no active invite link. "
-                        "The existing copy was kept. The bot will retry in 15 minutes; "
-                        "check that it can create invite links in the Source channel.",
-                        parse_mode="HTML",
-                    )
-                except Exception as notify_exc:
-                    log.warning("Could not notify primary owner about mapping %s: %s",
-                                latest["mapping_id"], type(notify_exc).__name__)
+            log.error(
+                "Replacement skipped: mapping=%s source_chat_id=%s paused=%s "
+                "active_link_missing recovery_error=%s",
+                latest["mapping_id"],
+                mapping.get("source_chat_id") if mapping else None,
+                mapping.get("paused") if mapping else None,
+                recovery_error or ("mapping_not_found" if not mapping else "link_not_stored"),
+            )
             return "failed"
 
         label = await db.get_text("join_button_label") or "JOIN CHANNEL"
